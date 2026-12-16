@@ -427,7 +427,7 @@ void DeferredRenderer::Render(rhi::CommandList& cmd, const RenderScene& scene, c
     const float bloomIntensity = visualize == 0 ? Clamp(CVarBloom.Get(), 0.0f, 1.0f) : 0.0f;
 
     // ---- per-view constants ----
-    Mat4 viewMatrix = Mat4::LookAt(view.position, view.target, Vec3(0, 1, 0));
+    Mat4 viewMatrix = Mat4::LookAt(view.position, view.target, view.up);
     Mat4 projection = Mat4::Perspective(view.fovY, static_cast<float>(width) / static_cast<float>(height), view.zNear, view.zFar);
     Mat4 viewProj = projection * viewMatrix;
 

@@ -15,6 +15,7 @@ void StaticMeshComponent::OnRegister()
     proxy.emissiveLightsScene = emissiveLightsScene_;
     proxy.roughness = roughness_;
     proxy.metallic = metallic_;
+    proxy.castShadow = castShadow_;
     uint32_t id = proxyId_;
     world->RenderCommands().Enqueue([id, proxy](RenderScene& scene) { scene.SetPrimitive(id, proxy); });
 }
@@ -24,6 +25,16 @@ void StaticMeshComponent::SendRenderTransform()
     uint32_t id = proxyId_;
     Mat4 matrix = GetOwner()->GetTransform().ToMatrix();
     GetWorld()->RenderCommands().Enqueue([id, matrix](RenderScene& scene) { scene.SetPrimitiveTransform(id, matrix); });
+}
+
+void StaticMeshComponent::SetCastShadow(bool castShadow)
+{
+    castShadow_ = castShadow;
+    if (proxyId_ == UINT32_MAX) return; // OnRegister will send it
+    uint32_t id = proxyId_;
+    GetWorld()->RenderCommands().Enqueue([id, castShadow](RenderScene& scene) {
+        if (id < scene.primitives.size()) scene.primitives[id].castShadow = castShadow;
+    });
 }
 
 void RigidBodyComponent::OnRegister()

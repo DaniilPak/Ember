@@ -1,1 +1,1 @@
-{ "Name": "Tests", "Type": "Program", "Dependencies": ["Engine", "Renderer", "RenderGraph", "RHI", "Physics", "Core"] }
+{ "Name": "Tests", "Type": "Program", "Dependencies": ["Engine", "Animation", "Renderer", "RenderGraph", "RHI", "Physics", "Core"] }

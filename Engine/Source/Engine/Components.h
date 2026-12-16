@@ -14,6 +14,9 @@ public:
     void OnRegister() override;
     void SendRenderTransform() override;
 
+    // Off for things that should not darken the world, such as a first-person weapon.
+    void SetCastShadow(bool castShadow);
+
 private:
     MeshRef mesh_;
     Vec3 baseColor_;
@@ -21,6 +24,7 @@ private:
     float roughness_;
     float metallic_;
     bool emissiveLightsScene_;
+    bool castShadow_ = true;
     uint32_t proxyId_ = UINT32_MAX;
 };
 

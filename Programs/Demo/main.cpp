@@ -3,10 +3,13 @@
 //   Demo                       open a window on the lighting gallery
 //   Demo --scene playground    the physics playground instead (pyramid, tower, cannon)
 //   Demo --scene circus --menu start with the scene picker open
+//   Demo --scene range         first person with the AK-47 (see Shooter.cpp for its controls)
 //   Demo --offscreen           render without a window (use with --frames and --screenshot)
 //   Demo --frames N            stop after N frames
-//   Demo --keys 60:esc,90:2    press keys at the given frames (esc, enter, up, down or one character);
-//                              60:+w holds W down from frame 60, 120:-w lets it go
+//   Demo --keys 60:esc,90:2    press keys at the given frames (esc, enter, up, down, lmb, rmb, shift or one
+//                              character); 60:+w holds W down from frame 60, 120:-w lets it go; 30:dx-200
+//                              moves the mouse 200 points left (dy: down). Offscreen runs get the same
+//                              input, so a range run can look around, fire, aim and reload.
 //   Demo --spin                turn the camera a little every frame (to measure a moving view)
 //   Demo --screenshot out.png  save the last frame (offscreen only)
 //   Demo --width W --height H  offscreen image size (default 1600 x 900)
@@ -19,6 +22,7 @@
 //   Shift                           fly three times faster
 //   scroll                          move forward or back; with the right button held, change fly speed
 //   Space throws a ball, B drops a box, Esc opens the scene menu.
+//   In the range the mouse is captured instead and drives the player's view.
 
 #include "App/Window.h"
 #include "Circus.h"
@@ -28,6 +32,8 @@
 #include "Engine/Components.h"
 #include "Engine/World.h"
 #include "Renderer/DeferredRenderer.h"
+#include "Renderer/MeshAsset.h"
+#include "Shooter.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -448,7 +454,7 @@ bool HasArg(int argc, char** argv, const char* name)
 
 // The scenes the Esc menu offers. `historyFrames` is how long lighting averages for:
 // things move all the time in the playground, so it uses fewer frames.
-enum class SetType { Gallery, Playground, Circus, EmptyStage };
+enum class SetType { Gallery, Playground, Circus, EmptyStage, Range };
 enum class Framing { Wide, Square, Portrait };
 
 struct DemoScene {
@@ -472,14 +478,17 @@ const DemoScene kScenes[] = {
     {"ragatha", "Circus · Ragatha", SetType::Circus, {-4.12f, .79f, 1.54f}, .34f, 0, 4.17f, 24, Framing::Portrait, "--ragatha"},
     {"jax", "Circus · Jax", SetType::Circus, {-6.72f, 1.59f, 1.67f}, .53f, 0, 3.36f, 14, Framing::Square, "--jax"},
     {"zooble", "Circus · Zooble", SetType::Circus, {-5.78f, 1.47f, 1.73f}, .51f, 0, 4.12f, 18, Framing::Wide, "--zooble"},
+    {"range", "FPS · AK-47 range", SetType::Range, {0, 1.6f, -10}, 0, 0, 12, 70},
 };
 constexpr int kSceneCount = static_cast<int>(sizeof(kScenes) / sizeof(kScenes[0]));
 
-// One "frame:key" entry of --keys.
+// One "frame:key" entry of --keys. Keys past the ASCII range stand for the mouse buttons.
+constexpr int kScriptLeftMouse = 256, kScriptRightMouse = 257, kScriptShift = 258, kScriptMouseX = 259, kScriptMouseY = 260;
 struct ScriptedKey {
     long frame;
     int key;
     bool down, up;
+    float amount = 0.0f; // mouse movement in points
 };
 
 std::vector<ScriptedKey> ParseKeys(const char* text)
@@ -495,7 +504,15 @@ std::vector<ScriptedKey> ParseKeys(const char* text)
         const bool hold = word.size() > 1 && word[0] == '+', release = word.size() > 1 && word[0] == '-';
         if (hold || release) word.erase(0, 1);
         int key = word == "esc" ? 27 : (word == "enter" ? 13 : (word == "up" ? 1 : (word == "down" ? 2 : (word.size() == 1 ? word[0] : 0))));
-        if (key != 0) keys.push_back({frame, key, !release, !hold});
+        if (word == "lmb") key = kScriptLeftMouse;
+        if (word == "rmb") key = kScriptRightMouse;
+        if (word == "shift") key = kScriptShift;
+        float amount = 0.0f;
+        if (word.size() > 2 && word[0] == 'd' && (word[1] == 'x' || word[1] == 'y')) {
+            key = word[1] == 'x' ? kScriptMouseX : kScriptMouseY;
+            amount = std::strtof(word.c_str() + 2, nullptr);
+        }
+        if (key != 0) keys.push_back({frame, key, !release, !hold, amount});
         text = stop ? stop + 1 : nullptr;
     }
     return keys;
@@ -550,22 +567,33 @@ int main(int argc, char** argv)
     DemoAssets assets;
     assets.box = MakeBoxMesh(*device);
     assets.sphere = MakeSphereMesh(*device, 40);
+    shooter::RangeAssets rangeAssets{assets.box, assets.sphere, nullptr};
 
     std::unique_ptr<World> world;
     FlyCamera camera;
+    shooter::Player* player = nullptr; // set while the range is loaded
+    std::string playerStatus;
     const bool historyChosen = UserSet(argc, argv, "r.Traced.HistoryFrames");
     auto loadScene = [&](int index) {
         const DemoScene& scene = kScenes[index];
+        if (scene.set == SetType::Range && !rangeAssets.rifle) {
+            rangeAssets.rifle = LoadMeshAsset(*device, std::string(EMBER_ROOT_DIR) + "/Content/Weapons/AK47.emesh");
+            if (!rangeAssets.rifle) return false;
+        }
         sceneIndex = index;
+        player = nullptr;
+        playerStatus.clear();
         world = std::make_unique<World>();
-        const bool isCircus = scene.set == SetType::Circus || scene.set == SetType::EmptyStage;
+        // Traced lighting needs boxes and spheres; the circus and the rifle are meshes.
+        const bool meshes = scene.set == SetType::Circus || scene.set == SetType::EmptyStage || scene.set == SetType::Range;
         if (!UserSet(argc, argv, "r.TracedLighting"))
-            CVarRegistry::Get().Exec(isCircus ? "r.TracedLighting 0" : "r.TracedLighting 1");
+            CVarRegistry::Get().Exec(meshes ? "r.TracedLighting 0" : "r.TracedLighting 1");
         switch (scene.set) {
         case SetType::Gallery: BuildGallery(*world, assets); break;
         case SetType::Playground: BuildScene(*world, assets); break;
         case SetType::EmptyStage:
         case SetType::Circus: BuildCircus(*world, *device, scene.set == SetType::Circus); break;
+        case SetType::Range: player = shooter::BuildRange(*world, rangeAssets); break;
         }
         camera = FlyCamera::LookingAt(scene.lookAt, scene.yaw, scene.elevation, scene.distance);
         camera.fovY = Radians(scene.fovDegrees);
@@ -573,6 +601,7 @@ int main(int argc, char** argv)
         if (!historyChosen)
             CVarRegistry::Get().Exec(scene.set == SetType::Playground ? "r.Traced.HistoryFrames 10" : "r.Traced.HistoryFrames 32");
         EMBER_LOG(Demo, "scene: %s", scene.title);
+        return true;
     };
     auto openSceneMenu = [&]() {
         std::vector<std::string> items;
@@ -580,8 +609,10 @@ int main(int argc, char** argv)
         items.push_back("Quit");
         window->OpenMenu("Scenes", items, sceneIndex);
     };
-    loadScene(sceneIndex);
+    if (!loadScene(sceneIndex)) return 1;
     if (window && HasArg(argc, argv, "--menu")) openSceneMenu();
+    InputState script;          // what --keys holds down: all input offscreen, the mouse buttons in a window
+    bool releaseMouse[2] = {}; // a mouse "tap" lasts one frame
     bool renderScaleChosen = offscreen || UserSet(argc, argv, "r.ScreenPercentage");
     const double runStart = NowSeconds();
     Random throwRng;
@@ -600,23 +631,65 @@ int main(int argc, char** argv)
             double now = NowSeconds();
             deltaSeconds = static_cast<float>(Clamp(static_cast<float>(now - lastTime), 0.0f, 0.1f));
             lastTime = now;
+        }
 
-            for (const ScriptedKey& key : scriptedKeys) {
-                if (key.frame != frame) continue;
+        // Scripted input for this frame. Keys go through the window when there is one, so
+        // the menu sees them; offscreen, and for the mouse buttons, they land in `script`.
+        for (bool& pressed : script.keysPressed) pressed = false;
+        script.mouseDeltaX = script.mouseDeltaY = 0.0f;
+        for (int b = 0; b < 2; ++b) {
+            if (!releaseMouse[b]) continue;
+            (b == 0 ? script.mouseDown : script.rightMouseDown) = false;
+            releaseMouse[b] = false;
+        }
+        for (const ScriptedKey& key : scriptedKeys) {
+            if (key.frame != frame) continue;
+            if (key.key == kScriptLeftMouse || key.key == kScriptRightMouse) {
+                const int b = key.key == kScriptLeftMouse ? 0 : 1;
+                if (key.down) (b == 0 ? script.mouseDown : script.rightMouseDown) = true;
+                if (key.up) {
+                    if (key.down) releaseMouse[b] = true;
+                    else (b == 0 ? script.mouseDown : script.rightMouseDown) = false;
+                }
+            } else if (key.key == kScriptMouseX || key.key == kScriptMouseY) {
+                (key.key == kScriptMouseX ? script.mouseDeltaX : script.mouseDeltaY) += key.amount;
+            } else if (key.key == kScriptShift) {
+                script.shift = key.down && !key.up ? true : (key.up && !key.down ? false : script.shift);
+            } else if (window) {
                 if (key.down) window->InjectKey(key.key, true);
                 if (key.up) window->InjectKey(key.key, false);
+            } else {
+                if (key.down) script.keys[key.key] = script.keysPressed[key.key] = true;
+                if (key.up) script.keys[key.key] = false;
             }
+        }
 
+        if (window) {
             // Esc opens the menu (and closes it again, which the window handles itself).
             const int choice = window->TakeMenuChoice();
             if (choice >= 0 && choice < kSceneCount) {
-                loadScene(choice);
+                if (!loadScene(choice)) break;
             } else if (choice == kSceneCount) {
                 window->RequestClose();
             }
             if (window->Input().keysPressed[27] && !window->MenuOpen()) openSceneMenu();
+            window->SetMouseCaptured(player != nullptr);
+        }
+        InputState input = window ? window->Input() : script;
+        if (!window || !window->MenuOpen()) {
+            input.mouseDown |= script.mouseDown;
+            input.rightMouseDown |= script.rightMouseDown;
+            input.shift |= script.shift;
+            if (window) {
+                input.mouseDeltaX += script.mouseDeltaX;
+                input.mouseDeltaY += script.mouseDeltaY;
+            }
+        }
+        if (spin && player) input.mouseDeltaX += 6.0f;
 
-            const InputState& input = window->Input();
+        if (player) {
+            player->SetInput(input);
+        } else if (window) {
             camera.Update(input, deltaSeconds);
 
             ViewInfo view = camera.MakeView();
@@ -630,7 +703,7 @@ int main(int argc, char** argv)
             }
         }
 
-        if (spin) camera.yaw += 0.012f;
+        if (spin && !player) camera.yaw += 0.012f;
 
         double cpuStart = NowSeconds();
         world->Tick(deltaSeconds);
@@ -653,9 +726,16 @@ int main(int argc, char** argv)
 
         cpuStart = NowSeconds(); // waiting for the display above is not engine work
         rhi::CommandList& cmd = device->BeginFrame();
-        ViewInfo view = camera.MakeView();
+        ViewInfo view = player ? player->View() : camera.MakeView();
+        if (window && player && player->Status() != playerStatus) {
+            playerStatus = player->Status();
+            window->SetTitle(playerStatus.c_str());
+        } else if (window && !player && !playerStatus.empty()) {
+            playerStatus.clear();
+            window->SetTitle("Ember");
+        }
         // Keep the stage in frame when switching out of a portrait window.
-        if (window) {
+        if (window && !player) {
             uint32_t width, height;
             window->DrawableSize(width, height);
             const Framing framing = kScenes[sceneIndex].framing;
@@ -685,7 +765,9 @@ int main(int argc, char** argv)
     std::string passes;
     for (const std::string& pass : renderer.LastPasses()) passes += (passes.empty() ? "" : " -> ") + pass;
     EMBER_LOG(Demo, "frames: %ld, actors: %zu", frame, world->NumActors());
-    EMBER_LOG(Demo, "camera: %.2f %.2f %.2f", camera.position.x, camera.position.y, camera.position.z);
+    const Vec3 eye = player ? player->View().position : camera.position;
+    EMBER_LOG(Demo, "camera: %.2f %.2f %.2f", eye.x, eye.y, eye.z);
+    if (player) EMBER_LOG(Demo, "player: %s", player->Status().c_str());
     EMBER_LOG(Demo, "physics: %u bodies, %u awake, %u manifolds, %u contact points", physicsStats.bodies, physicsStats.awakeBodies, physicsStats.manifolds,
               physicsStats.contactPoints);
     EMBER_LOG(Demo, "frame graph: %u passes (%u culled), %u graph textures on %u GPU textures", graphStats.passes, graphStats.culledPasses,

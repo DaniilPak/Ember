@@ -76,6 +76,7 @@ private:
 struct ViewInfo {
     Vec3 position;
     Vec3 target;
+    Vec3 up = Vec3(0, 1, 0); // tilt it to roll the view
     float fovY = Radians(55.0f);
     float zNear = 0.1f;
     float zFar = 300.0f;

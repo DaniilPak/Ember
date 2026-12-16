@@ -58,11 +58,14 @@ Console variables are set with `-set name=value`:
     Engine/Source/App           window and input (Cocoa)
     Engine/Source/RHI           graphics interface, Metal and Null backends
     Engine/Source/RenderGraph   frame graph: pass culling, texture lifetimes, pooling
-    Engine/Source/Renderer      render scene, meshes, deferred renderer, traced lighting
-    Engine/Source/Physics       rigid body solver
+    Engine/Source/Renderer      render scene, meshes, mesh files, deferred renderer, traced lighting
+    Engine/Source/Physics       rigid body solver, ray casts
+    Engine/Source/Animation     procedural weapon and camera animation, springs, curves, recoil
     Engine/Source/Engine        world, actors, components, tick groups
     Engine/Shaders              Metal shaders
-    Programs/Demo               demo scene
+    Content                     exported models (*.emesh)
+    Tools                       content exporters (run inside Blender)
+    Programs/Demo               demo scenes
     Programs/Tests              tests
     Programs/EmberBuildTool     C# build tool (reads *.module.json, drives ninja)
 
@@ -83,5 +86,40 @@ Click a row, use the arrow keys and Return, or press a number while the menu is 
 | 7 | Jax | `--scene jax` |
 | 8 | Zooble | `--scene zooble` |
 
-The original gallery and playground use 1 and 2. Press 9 to quit.
+The original gallery and playground use 1 and 2, the FPS range 9; Quit is the last row.
 The individual character launchers and `--scene circus --no-cast` still work.
+
+## FPS range
+
+Open `Range.command`, or `./ember run Demo -- --scene range`: a first-person shooting range
+with the AK-47 from `~/Desktop/Blender/AK-47 Blender`. The mouse is captured while you play;
+Esc opens the menu and lets it go. Ammunition and fire mode are shown in the window title.
+
+    mouse                look
+    W A S D              walk; Shift sprints, C crouches, Space jumps
+    Q / E                lean
+    left / right button  fire / aim down the sights
+    R                    reload (an empty magazine also works the charging handle)
+    F                    inspect
+    V                    automatic or single fire
+
+The weapon's motion is a rewrite of the two Unity packages on the Desktop for Ember
+(`Engine/Source/Animation`). Akila's FPS Framework gives the procedural animation system
+(poses that ease in and out, waves, sway, kicks, springs, and animations giving way to
+one another) and the values of its assault rifle and player: aiming, sprint, walk, breath,
+jump, land, crouch, lean, wall avoidance, camera kick. KINEMATION's FPS Animation Framework
+gives the recoil (curves per shot, automatic fire, climb, noise, pushback) and the spring
+sway that follows movement. Reload, inspect and draw are keyframed weapon motions played
+with the rifle's own bolt and magazine.
+
+The rifle is exported from Blender into `Content/Weapons/AK47.emesh`. Ember has no textures
+yet, so the exporter samples the model's texture under each face and reduces it to a few
+flat materials:
+
+    /Applications/Blender.app/Contents/MacOS/Blender -b ~/Desktop/Blender/"AK-47 Blender"/ak47.blend \
+        --python Tools/ExportWeapon.py -- Content/Weapons/AK47.emesh
+
+Scripted runs can drive it too, for screenshots and checks: `--keys` takes `lmb`, `rmb`,
+`shift`, held keys and mouse movement (`dx`, `dy`):
+
+    ./ember run Demo -- --scene range --offscreen --frames 90 --keys 40:+rmb,60:+lmb --screenshot Saved/range.png

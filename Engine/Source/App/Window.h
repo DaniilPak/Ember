@@ -14,7 +14,7 @@ struct InputState {
     bool mouseDown = false;      // left button
     bool rightMouseDown = false;
     bool shift = false;
-    float mouseDeltaX = 0.0f;   // while dragging with either button, this frame
+    float mouseDeltaX = 0.0f;   // this frame, while dragging with either button or while the mouse is captured
     float mouseDeltaY = 0.0f;
     float scroll = 0.0f;        // this frame
 };
@@ -44,6 +44,13 @@ public:
 
     // Asks the window to close; PumpEvents() then returns false.
     virtual void RequestClose() = 0;
+
+    // Captured, the pointer is hidden and held still and every movement reaches
+    // Input().mouseDelta, as a first-person game wants. The window lets go by itself while the
+    // menu is open or another app is in front, and takes it again on the next call.
+    virtual void SetMouseCaptured(bool captured) = 0;
+
+    virtual void SetTitle(const char* title) = 0;
 
     // Puts a key going down or up into the event queue as if it had been typed
     // (27 = Escape, 13 = Return, 1 = up, 2 = down). For automated runs.

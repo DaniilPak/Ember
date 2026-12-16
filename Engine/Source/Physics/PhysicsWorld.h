@@ -59,6 +59,13 @@ struct Pose {
     Quat rotation;
 };
 
+struct RayHit {
+    BodyId body;
+    Vec3 point;
+    Vec3 normal;    // surface normal at the hit, facing the ray
+    float distance = 0.0f;
+};
+
 struct Body;     // internal
 struct Manifold; // internal
 
@@ -92,7 +99,13 @@ public:
 
     void SetLinearVelocity(BodyId id, const Vec3& velocity);
     void ApplyImpulse(BodyId id, const Vec3& impulse); // through the centre of mass
+    // An impulse at a world-space point, so it also spins the body (a bullet hitting a box).
+    void ApplyImpulseAtPoint(BodyId id, const Vec3& impulse, const Vec3& point);
     void WakeUp(BodyId id);
+
+    // Closest body the ray meets within `maxDistance`, from the current poses. `direction`
+    // must be unit length. A ray starting inside a shape does not hit that shape.
+    bool RayCast(const Vec3& origin, const Vec3& direction, float maxDistance, RayHit& hit) const;
 
     const Stats& GetStats() const { return stats_; }
 

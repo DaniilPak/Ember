@@ -171,6 +171,77 @@ void PhysicsWorld::ApplyImpulse(BodyId id, const Vec3& impulse)
     WakeUp(id);
 }
 
+void PhysicsWorld::ApplyImpulseAtPoint(BodyId id, const Vec3& impulse, const Vec3& point)
+{
+    Body& b = bodies_[id.index];
+    if (b.isStatic) return;
+    b.v += impulse * b.invMass;
+    b.w += InvInertiaMul(b, Cross(point - b.x, impulse));
+    WakeUp(id);
+}
+
+bool PhysicsWorld::RayCast(const Vec3& origin, const Vec3& direction, float maxDistance, RayHit& hit) const
+{
+    bool found = false;
+    float best = maxDistance;
+    for (uint32_t i = 0; i < bodies_.size(); ++i) {
+        const Body& b = bodies_[i];
+        float t = 0.0f;
+        Vec3 normal;
+        if (b.shape.type == ShapeType::Sphere) {
+            Vec3 m = origin - b.x;
+            float c = Dot(m, m) - b.shape.radius * b.shape.radius;
+            float half = Dot(m, direction);
+            if (c <= 0.0f || half > 0.0f) continue; // starts inside, or points away
+            float disc = half * half - c;
+            if (disc < 0.0f) continue;
+            t = -half - std::sqrt(disc);
+            normal = Normalize(m + direction * t);
+        } else {
+            // Slab test in the box's own frame; the last slab entered gives the face hit.
+            Vec3 o = InvRotate(b.q, origin - b.x), d = InvRotate(b.q, direction);
+            float tNear = -1e30f, tFar = 1e30f;
+            int axis = -1;
+            float side = 1.0f;
+            bool miss = false;
+            for (int k = 0; k < 3 && !miss; ++k) {
+                const float h = b.shape.halfExtents[k];
+                if (std::fabs(d[k]) < 1e-9f) {
+                    miss = o[k] < -h || o[k] > h;
+                    continue;
+                }
+                float t0 = (-h - o[k]) / d[k], t1 = (h - o[k]) / d[k];
+                float enterSide = -1.0f; // through the face at -h
+                if (t0 > t1) {
+                    std::swap(t0, t1);
+                    enterSide = 1.0f;
+                }
+                if (t0 > tNear) {
+                    tNear = t0;
+                    axis = k;
+                    side = enterSide;
+                }
+                tFar = Min(tFar, t1);
+                miss = tNear > tFar;
+            }
+            if (miss || axis < 0 || tNear < 0.0f) continue;
+            t = tNear;
+            Vec3 local;
+            local[axis] = side;
+            normal = Rotate(b.q, local);
+        }
+        if (t < best) {
+            best = t;
+            found = true;
+            hit.body = BodyId{i};
+            hit.distance = t;
+            hit.point = origin + direction * t;
+            hit.normal = normal;
+        }
+    }
+    return found;
+}
+
 void PhysicsWorld::Step(float dt)
 {
     for (Body& b : bodies_) {

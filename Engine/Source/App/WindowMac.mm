@@ -100,6 +100,7 @@ public:
         delegate_ = [[EmberWindowDelegate alloc] init];
         window_.delegate = delegate_;
 
+        window_.acceptsMouseMovedEvents = YES;
         [window_ center];
         [window_ makeKeyAndOrderFront:nil];
         [window_ makeFirstResponder:view_];
@@ -108,6 +109,8 @@ public:
 
         UpdateDrawableSize();
     }
+
+    ~WindowMac() override { SetMouseCaptured(false); }
 
     bool PumpEvents() override
     {
@@ -157,6 +160,12 @@ public:
                 input_.mouseDeltaX += static_cast<float>(event.deltaX);
                 input_.mouseDeltaY += static_cast<float>(event.deltaY);
                 break;
+            case NSEventTypeMouseMoved:
+                if (mouseCaptured_) {
+                    input_.mouseDeltaX += static_cast<float>(event.deltaX);
+                    input_.mouseDeltaY += static_cast<float>(event.deltaY);
+                }
+                break;
             case NSEventTypeScrollWheel:
                 input_.scroll += static_cast<float>(event.scrollingDeltaY);
                 break;
@@ -170,6 +179,7 @@ public:
         if (!NSApp.isActive) {
             for (bool& held : input_.keys) held = false;
             input_.mouseDown = input_.rightMouseDown = input_.shift = false;
+            SetMouseCaptured(false);
         }
 
         if (menu_ != nil) {
@@ -188,6 +198,7 @@ public:
     void OpenMenu(const char* title, const std::vector<std::string>& items, int selected) override
     {
         CloseMenu();
+        SetMouseCaptured(false); // the menu takes clicks
         const CGFloat rowHeight = 38, width = 340, pad = 18, titleHeight = 34;
         const CGFloat height = pad * 2 + titleHeight + rowHeight * static_cast<CGFloat>(items.size());
 
@@ -253,6 +264,26 @@ public:
     }
 
     void RequestClose() override { delegate_->closed = true; }
+
+    void SetMouseCaptured(bool captured) override
+    {
+        const bool capture = captured && menu_ == nil && NSApp.isActive && window_.isKeyWindow;
+        if (capture == mouseCaptured_) return;
+        mouseCaptured_ = capture;
+        if (capture) {
+            // Park the pointer over the middle of the view, so clicks land in the window.
+            NSRect frame = [window_ convertRectToScreen:[view_ convertRect:view_.bounds toView:nil]];
+            CGFloat screenTop = NSScreen.screens.firstObject.frame.size.height; // Quartz counts from the top
+            CGWarpMouseCursorPosition(CGPointMake(NSMidX(frame), screenTop - NSMidY(frame)));
+            CGAssociateMouseAndMouseCursorPosition(false);
+            [NSCursor hide];
+        } else {
+            CGAssociateMouseAndMouseCursorPosition(true);
+            [NSCursor unhide];
+        }
+    }
+
+    void SetTitle(const char* title) override { window_.title = [NSString stringWithUTF8String:title]; }
 
     void InjectKey(int key, bool down) override
     {
@@ -334,6 +365,7 @@ private:
     EmberMenuTarget* menuTarget_ = nil;
     int menuSelected_ = 0;
     int menuChoice_ = -1;
+    bool mouseCaptured_ = false;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
 };

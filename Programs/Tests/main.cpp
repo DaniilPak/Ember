@@ -1,13 +1,19 @@
 // Engine tests. No framework: each test is a function, CHECK records failures.
 
+#include "Animation/Curve.h"
+#include "Animation/ProceduralAnimation.h"
+#include "Animation/Recoil.h"
 #include "Core/CVar.h"
 #include "Core/Math.h"
+#include "Core/Platform.h"
 #include "Engine/Components.h"
 #include "Engine/World.h"
 #include "Physics/PhysicsWorld.h"
 #include "RenderGraph/RenderGraph.h"
+#include "Renderer/MeshAsset.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -521,6 +527,264 @@ void TestWorldPhysicsAndRenderSync()
     CHECK(world.RenderCommands().NumPending() == 0);
 }
 
+
+void TestRayCast()
+{
+    physics::PhysicsWorld world;
+    AddGround(world);
+    physics::BodyDesc box;
+    box.shape = physics::Shape::Box(Vec3(0.5f));
+    box.type = physics::BodyType::Static;
+    box.position = Vec3(0, 1, -5);
+    box.rotation = Quat::FromAxisAngle(Vec3(0, 1, 0), Radians(45.0f)); // an edge faces the ray
+    physics::BodyId boxId = world.CreateBody(box);
+    physics::BodyDesc ball;
+    ball.shape = physics::Shape::Sphere(0.5f);
+    ball.position = Vec3(3, 1, -5);
+    physics::BodyId ballId = world.CreateBody(ball);
+
+    physics::RayHit hit;
+    CHECK(world.RayCast(Vec3(0, 1, 0), Vec3(0, 0, -1), 100.0f, hit));
+    CHECK(hit.body.index == boxId.index);
+    CHECK_NEAR(hit.distance, 5.0f - 0.5f * std::sqrt(2.0f), 1e-3f);
+    CHECK(Dot(hit.normal, Vec3(0, 0, -1)) < 0.0f);
+
+    CHECK(world.RayCast(Vec3(3, 1, 0), Vec3(0, 0, -1), 100.0f, hit));
+    CHECK(hit.body.index == ballId.index);
+    CHECK_NEAR(hit.distance, 4.5f, 1e-4f);
+    CHECK_NEAR(hit.normal.z, 1.0f, 1e-4f);
+
+    CHECK(world.RayCast(Vec3(10, 5, 10), Vec3(0, -1, 0), 100.0f, hit)); // the ground
+    CHECK_NEAR(hit.distance, 5.0f, 1e-4f);
+    CHECK_NEAR(hit.normal.y, 1.0f, 1e-4f);
+    CHECK_NEAR(hit.point.y, 0.0f, 1e-4f);
+
+    CHECK(!world.RayCast(Vec3(3, 1, 0), Vec3(0, 0, -1), 4.0f, hit));   // too short
+    CHECK(!world.RayCast(Vec3(0, 1, 0), Vec3(0, 0, 1), 100.0f, hit));   // nothing behind
+    CHECK(!world.RayCast(Vec3(0, -0.2f, 0), Vec3(0, -1, 0), 100.0f, hit)); // starts inside the ground
+}
+
+void TestImpulseAtPoint()
+{
+    physics::PhysicsWorld world;
+    world.gravity = Vec3();
+    physics::BodyDesc box;
+    box.shape = physics::Shape::Box(Vec3(0.5f));
+    physics::BodyId a = world.CreateBody(box);
+    box.position = Vec3(5, 0, 0);
+    physics::BodyId b = world.CreateBody(box);
+    const float mass = world.GetMass(a);
+
+    world.ApplyImpulseAtPoint(a, Vec3(0, 0, -mass), Vec3(0.5f, 0, 0)); // off centre: spins about +Y
+    world.ApplyImpulseAtPoint(b, Vec3(0, 0, -mass), Vec3(5, 0, 0));    // through the centre: no spin
+    CHECK_NEAR(world.GetLinearVelocity(a).z, -1.0f, 1e-5f);
+    CHECK(world.GetAngularVelocity(a).y > 0.5f);
+    CHECK_NEAR(world.GetAngularVelocity(a).x, 0.0f, 1e-5f);
+    CHECK_NEAR(Length(world.GetAngularVelocity(b)), 0.0f, 1e-6f);
+}
+
+// ---- Animation ------------------------------------------------------------------------------
+
+void TestCurve()
+{
+    using namespace anim;
+    Curve c = Curve::Smooth({{0.0f, 0.0f}, {0.1f, 1.0f}, {0.3f, 0.5f}, {0.5f, 0.0f}});
+    CHECK_NEAR(c.Length(), 0.5f, 1e-6f);
+    CHECK_NEAR(c.Evaluate(0.1f), 1.0f, 1e-6f);
+    CHECK_NEAR(c.Evaluate(0.3f), 0.5f, 1e-6f);
+    CHECK_NEAR(c.Evaluate(-1.0f), 0.0f, 1e-6f); // clamped
+    CHECK_NEAR(c.Evaluate(9.0f), 0.0f, 1e-6f);
+    // The peak key has a flat tangent, so the curve does not rise past it.
+    float highest = 0.0f;
+    for (int i = 0; i <= 500; ++i) highest = Max(highest, c.Evaluate(static_cast<float>(i) * 0.001f));
+    CHECK_NEAR(highest, 1.0f, 1e-4f);
+    // Falling keys in a row keep falling between them.
+    CHECK(c.Evaluate(0.2f) < 1.0f && c.Evaluate(0.2f) > 0.5f);
+    CHECK(!Curve().Valid() && c.Valid());
+}
+
+void TestSprings()
+{
+    using namespace anim;
+    float value = 0.0f, velocity = 0.0f, highest = 0.0f;
+    for (int i = 0; i < 60; ++i) {
+        value = SmoothDamp(value, 1.0f, velocity, 0.15f, 1.0f / 60.0f);
+        highest = Max(highest, value);
+    }
+    CHECK_NEAR(value, 1.0f, 1e-3f);
+    CHECK(highest <= 1.0f); // never overshoots
+
+    FloatSpringState state;
+    float spring = 0.0f;
+    for (int i = 0; i < 240; ++i) spring = FloatSpringInterp(spring, 1.0f, 10.0f, 0.5f, 1.0f, 2.0f, state, 1.0f / 60.0f);
+    CHECK_NEAR(spring, 2.0f, 1e-3f); // settles on target * scale
+
+    SpringPulse pulse;
+    pulse.value = Vec3(0, 0, 2);
+    pulse.Start();
+    float biggest = 0.0f;
+    for (int i = 0; i < 180; ++i) {
+        pulse.Update(1.0f / 60.0f);
+        biggest = Max(biggest, std::fabs(pulse.result.z));
+    }
+    CHECK(biggest > 0.3f);
+    CHECK(std::fabs(pulse.result.z) < 0.02f); // and it has died away
+
+    // Unity's Euler order: roll, then pitch, then yaw; and the mirror into Ember's axes.
+    Quat q = EulerDegrees(Vec3(0, 90, 0));
+    CHECK_NEAR(Rotate(q, Vec3(0, 0, -1)).x, -1.0f, 1e-5f); // +yaw turns forward to the left
+    Vec3 e = FromUnityEuler(Vec3(10, 20, 30));
+    CHECK(e.x == -10 && e.y == -20 && e.z == 30);
+    CHECK(FromUnityPosition(Vec3(1, 2, 3)).z == -3);
+}
+
+void TestProceduralAnimation()
+{
+    using namespace anim;
+    const float dt = 1.0f / 60.0f;
+    ProceduralAnimator animator;
+    ProceduralAnimation* aim = animator.Add("Aim");
+    aim->Add<MoveModifier>(PoseOffset{Vec3(-0.1f, 0.02f, 0), Vec3()});
+    ProceduralAnimation* sprint = animator.Add("Sprint");
+    sprint->options = ProceduralAnimation::PerModifierConnections;
+    sprint->Add<MoveModifier>(PoseOffset{Vec3(), Vec3(10, 20, 30)});
+    sprint->Connect(ProceduralAnimation::Connection::AvoidWhilePlaying, aim);
+    CHECK(animator.Find("Sprint") == sprint && animator.Find("Walk") == nullptr);
+
+    sprint->Hold(true);
+    for (int i = 0; i < 60; ++i) animator.Tick(dt);
+    CHECK(sprint->IsPlaying());
+    CHECK_NEAR(sprint->Progress(), 1.0f, 1e-3f);
+    CHECK_NEAR(animator.Result().rotation.z, 30.0f, 0.05f);
+
+    // Aiming wins: sprint stops and its pose fades while aim's comes in.
+    aim->Hold(true);
+    sprint->Hold(true);
+    for (int i = 0; i < 60; ++i) {
+        sprint->Hold(true); // the player keeps holding shift
+        animator.Tick(dt);
+    }
+    CHECK(!sprint->IsPlaying());
+    CHECK_NEAR(animator.Result().rotation.z, 0.0f, 0.05f);
+    CHECK_NEAR(animator.Result().position.x, -0.1f, 1e-3f);
+
+    // A one-shot kick: knocks, then settles back to nothing.
+    ProceduralAnimation* recoil = animator.Add("Recoil");
+    recoil->options = ProceduralAnimation::AutoStop | ProceduralAnimation::ResetOnPlay;
+    KickModifier* kick = recoil->Add<KickModifier>();
+    kick->fixed = {Vec3(0, 0, 0.4f), Vec3(5, 0, 0)};
+    recoil->OnPlay(kick);
+    recoil->Play();
+    float peak = 0.0f;
+    for (int i = 0; i < 60; ++i) {
+        animator.Tick(dt);
+        peak = Max(peak, recoil->Target().rotation.x);
+    }
+    CHECK(peak > 0.1f);
+    CHECK_NEAR(recoil->Target().rotation.x, 0.0f, 1e-3f);
+    CHECK(!recoil->IsPlaying());
+}
+
+void TestRecoil()
+{
+    using namespace anim;
+    RecoilData data;
+    data.pitch = {2.0f, 2.0f};
+    data.yawLeft = data.yawRight = {0.0f, 0.0f};
+    data.kickBack = {0.03f, 0.03f};
+    data.pitchProgress = {10.0f, 4.0f, 0.5f};
+    data.semiRotation = VectorCurve::Uniform(Curve::Smooth({{0, 0}, {0.05f, 1}, {0.25f, 0}}));
+    data.semiPosition = data.semiRotation;
+    data.autoRotation = VectorCurve::Uniform(Curve::Smooth({{0, 0}, {0.04f, 1}, {0.1f, 0.4f}, {0.25f, 0}}));
+    data.autoPosition = data.autoRotation;
+    const float dt = 1.0f / 60.0f;
+
+    RecoilAnimation recoil;
+    recoil.Init(&data, 600.0f, FireMode::Auto);
+    double now = 0.0;
+    recoil.Play(now);
+    float highest = 0.0f, furthestBack = 0.0f;
+    for (int i = 0; i < 6; ++i) {
+        recoil.Tick(dt);
+        now += dt;
+        highest = Max(highest, Rotate(recoil.OutRotation(), Vec3(0, 0, -1)).y);
+        furthestBack = Max(furthestBack, recoil.OutPosition().z);
+    }
+    CHECK(highest > 0.02f);       // the muzzle rose
+    CHECK(furthestBack > 0.02f);  // and the weapon came back
+    for (int i = 0; i < 120; ++i) recoil.Tick(dt);
+    CHECK_NEAR(Rotate(recoil.OutRotation(), Vec3(0, 0, -1)).y, 0.0f, 2e-3f);
+    CHECK_NEAR(recoil.OutPosition().z, 0.0f, 1e-3f);
+
+    // A held trigger: one round per 0.1 s, then release. Everything returns to rest.
+    now = 10.0;
+    for (int round = 0; round < 10; ++round) {
+        recoil.Play(now);
+        for (int i = 0; i < 6; ++i) {
+            recoil.Tick(dt);
+            now += dt;
+        }
+    }
+    CHECK(Rotate(recoil.OutRotation(), Vec3(0, 0, -1)).y > 0.01f);
+    recoil.Stop();
+    for (int i = 0; i < 180; ++i) recoil.Tick(dt);
+    CHECK_NEAR(Rotate(recoil.OutRotation(), Vec3(0, 0, -1)).y, 0.0f, 2e-3f);
+    CHECK_NEAR(Length(recoil.OutPosition()), 0.0f, 1e-3f);
+}
+
+// ---- Content ----------------------------------------------------------------------------------
+
+void TestMeshAsset()
+{
+    // One triangle and one socket, written the way Tools/ExportWeapon.py writes them.
+    std::string bytes = "EMSH";
+    auto u32 = [&](uint32_t v) { bytes.append(reinterpret_cast<const char*>(&v), 4); };
+    auto f32 = [&](float v) { bytes.append(reinterpret_cast<const char*>(&v), 4); };
+    auto str = [&](const char* s) { bytes.push_back(static_cast<char>(std::strlen(s))); bytes += s; };
+    u32(1);
+    u32(1);
+    str("body");
+    for (float v : {0.5f, 0.25f, 0.125f, 0.4f, 0.9f}) f32(v);
+    u32(3);
+    u32(3);
+    for (int i = 0; i < 3; ++i) for (float v : {static_cast<float>(i), 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}) f32(v);
+    for (uint32_t i : {0u, 1u, 2u}) u32(i);
+    u32(1);
+    str("muzzle");
+    for (float v : {0.0f, 0.05f, -0.6f}) f32(v);
+
+    std::vector<std::vector<MeshVertex>> vertices;
+    std::vector<std::vector<uint32_t>> indices;
+    std::shared_ptr<MeshAsset> asset = ParseMeshAsset(bytes, &vertices, &indices);
+    CHECK(asset != nullptr);
+    if (asset) {
+        CHECK(asset->sections.size() == 1 && asset->sections[0].part == "body" && asset->HasPart("body"));
+        CHECK_NEAR(asset->sections[0].metallic, 0.9f, 1e-6f);
+        CHECK(vertices[0].size() == 3 && vertices[0][2].position[0] == 2.0f && indices[0][2] == 2);
+        CHECK_NEAR(asset->Socket("muzzle").z, -0.6f, 1e-6f);
+        CHECK_NEAR(asset->Socket("missing", Vec3(7, 7, 7)).x, 7.0f, 1e-6f);
+    }
+    CHECK(ParseMeshAsset(bytes.substr(0, bytes.size() - 3)) == nullptr); // cut short
+    std::string badIndex = bytes;
+    const uint32_t outOfRange = 9;
+    std::memcpy(badIndex.data() + 4 + 4 + 4 + 5 + 20 + 8 + 3 * 24 + 8, &outOfRange, 4);
+    CHECK(ParseMeshAsset(badIndex) == nullptr);
+    CHECK(ParseMeshAsset("not a mesh") == nullptr);
+
+    // The exported rifle: its moving parts and the points the game relies on.
+    std::string rifle;
+    CHECK(ReadTextFile(std::string(EMBER_ROOT_DIR) + "/Content/Weapons/AK47.emesh", rifle));
+    std::shared_ptr<MeshAsset> ak = ParseMeshAsset(rifle);
+    CHECK(ak != nullptr);
+    if (ak) {
+        CHECK(ak->HasPart("body") && ak->HasPart("bolt") && ak->HasPart("magazine"));
+        const Vec3 muzzle = ak->Socket("muzzle"), rear = ak->Socket("sight_rear"), front = ak->Socket("sight_front");
+        CHECK(muzzle.z < -0.5f && muzzle.z > -0.7f);          // about 60 cm ahead of the grip
+        CHECK(front.z < rear.z && rear.y > muzzle.y);          // sights along the top, front ahead of rear
+        CHECK(std::fabs(front.y - rear.y) < 0.01f);            // and nearly level
+    }
+}
+
 struct TestCase {
     const char* name;
     void (*run)();
@@ -546,6 +810,13 @@ int main()
         {"Physics: interpolated pose", TestInterpolatedPose},
         {"World: tick order", TestTickOrder},
         {"World: physics and render sync", TestWorldPhysicsAndRenderSync},
+        {"Physics: ray cast", TestRayCast},
+        {"Physics: impulse at a point", TestImpulseAtPoint},
+        {"Animation: curves", TestCurve},
+        {"Animation: springs", TestSprings},
+        {"Animation: procedural animator", TestProceduralAnimation},
+        {"Animation: recoil", TestRecoil},
+        {"Content: mesh asset", TestMeshAsset},
     };
 
     int failedTests = 0;
