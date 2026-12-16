@@ -2,14 +2,26 @@
 //
 //   Demo                       open a window on the lighting gallery
 //   Demo --scene playground    the physics playground instead (pyramid, tower, cannon)
+//   Demo --scene circus --menu start with the scene picker open
 //   Demo --offscreen           render without a window (use with --frames and --screenshot)
 //   Demo --frames N            stop after N frames
+//   Demo --keys 60:esc,90:2    press keys at the given frames (esc, enter, up, down or one character);
+//                              60:+w holds W down from frame 60, 120:-w lets it go
+//   Demo --spin                turn the camera a little every frame (to measure a moving view)
 //   Demo --screenshot out.png  save the last frame (offscreen only)
+//   Demo --width W --height H  offscreen image size (default 1600 x 900)
 //   Demo -set name=value       set a console variable, e.g. -set r.Visualize=1
 //
-// Window controls: drag to orbit, scroll to zoom, Space throws a ball, B drops a box, Esc quits.
+// Window controls (the fly camera of an editor viewport):
+//   drag with either mouse button   look around
+//   W A S D                         fly forward, left, back, right
+//   Q / E                           fly down / up
+//   Shift                           fly three times faster
+//   scroll                          move forward or back; with the right button held, change fly speed
+//   Space throws a ball, B drops a box, Esc opens the scene menu.
 
 #include "App/Window.h"
+#include "Circus.h"
 #include "Core/CVar.h"
 #include "Core/Log.h"
 #include "Core/Platform.h"
@@ -310,17 +322,99 @@ void BuildGallery(World& world, const DemoAssets& assets)
     world.SpawnActor<Lamp>(lamp, &assets, Vec3(0.5f, 1.3f, -1.5f), 2.7f, 0.3f, Vec3(1.0f, 0.55f, 0.25f), 26.0f);
 }
 
-struct OrbitCamera {
-    Vec3 target = Vec3(0.0f, 2.2f, 0.5f);
-    float yaw = Radians(32.0f);
-    float pitch = Radians(17.0f);
-    float distance = 18.0f;
+void BuildCircus(World& world, rhi::Device& device, bool withCast)
+{
+    world.RenderCommands().Enqueue([](RenderScene& scene) {
+        scene.sky.skyColor = Vec3(.29f,.32f,.48f);
+        scene.sky.groundColor = Vec3(.38f,.19f,.13f);
+        scene.sky.intensity = .55f;
+    });
+    circus::Set set(withCast);
+    for (auto* finish : set.finishes) {
+        if (finish->indices.empty()) continue; // a colour nothing in this set uses
+        auto mesh = std::make_shared<Mesh>();
+        mesh->vertexBuffer = device.CreateBuffer(finish->vertices.data(), finish->vertices.size() * sizeof(MeshVertex));
+        mesh->indexBuffer = device.CreateBuffer(finish->indices.data(), finish->indices.size() * sizeof(uint32_t));
+        mesh->indexCount = static_cast<uint32_t>(finish->indices.size());
+        world.SpawnActor<Actor>(Transform{})->AddComponent<StaticMeshComponent>(
+            mesh, finish->color, finish->rough, finish->metal, finish->glow, false);
+    }
+    auto collider = [&](Vec3 center, Vec3 size, float yaw) {
+        Transform t = At(center);
+        t.rotation = Quat::FromAxisAngle({0,1,0},yaw);
+        physics::BodyDesc body;
+        body.type = physics::BodyType::Static;
+        body.shape = physics::Shape::Box(size * .5f);
+        world.SpawnActor<Actor>(t)->AddComponent<RigidBodyComponent>(body);
+    };
+    collider({0,-.1f,0},{40,.2f,30},0);
+    collider({3.431f,.7975f,1.498f},{12.8f,1.595f,7},-.68f);
+    Transform sun;
+    sun.rotation = SunRotation({.48f,-1,-.64f});
+    world.SpawnActor<Actor>(sun)->AddComponent<DirectionalLightComponent>(Vec3(1,.83f,.72f),3.15f);
+    auto light = [&](Vec3 p, Vec3 color, float power, float radius) {
+        world.SpawnActor<Actor>(At(p))->AddComponent<PointLightComponent>(color,power,radius);
+    };
+    light({-6,5,1},{1,.36f,.52f},55,8);
+    if (withCast) light({-5.2f,1.62f,3.35f},{.68f,.82f,1},5,2.85f);
+    if (withCast) {
+        light({1.05f,1.55f,8.64f},{1,.89f,.80f},4.1f,2.1f);
+        light({-3.68f,1.31f,2.85f},{1,.86f,.77f},3.4f,1.9f);
+    }
+    light({4,7,6},{1,.79f,.51f},82,10);
+    light({4,6,.5f},{.45f,.44f,1},26,7);
+    light({0,3,7},{1,.62f,.39f},46,10);
+}
+
+// Free-flying camera: a position and a direction to look in.
+struct FlyCamera {
+    float fovY = Radians(55);
+    Vec3 position;
+    float yaw = 0.0f;   // turn around the vertical axis; 0 looks along -Z
+    float pitch = 0.0f; // positive looks up
+    float speed = 6.0f; // metres per second
+
+    // Starts at `distance` from `target`, looking at it.
+    static FlyCamera LookingAt(const Vec3& target, float yaw, float elevation, float distance)
+    {
+        FlyCamera camera;
+        camera.yaw = yaw;
+        camera.pitch = -elevation;
+        camera.position = target - camera.Forward() * distance;
+        return camera;
+    }
+
+    Vec3 Forward() const { return Vec3(-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)); }
+    Vec3 Right() const { return Vec3(std::cos(yaw), 0.0f, -std::sin(yaw)); }
+
+    void Update(const InputState& input, float deltaSeconds)
+    {
+        if (input.mouseDown || input.rightMouseDown) {
+            yaw -= input.mouseDeltaX * 0.005f;
+            pitch = Clamp(pitch - input.mouseDeltaY * 0.005f, Radians(-88.0f), Radians(88.0f));
+        }
+        if (input.rightMouseDown) {
+            speed = Clamp(speed * (1.0f + input.scroll * 0.01f), 0.5f, 80.0f);
+        } else {
+            position += Forward() * (input.scroll * 0.02f);
+        }
+
+        Vec3 move;
+        if (input.keys['w']) move += Forward();
+        if (input.keys['s']) move -= Forward();
+        if (input.keys['d']) move += Right();
+        if (input.keys['a']) move -= Right();
+        if (input.keys['e']) move += Vec3(0, 1, 0);
+        if (input.keys['q']) move -= Vec3(0, 1, 0);
+        if (Dot(move, move) > 0.0f) position += Normalize(move) * (speed * (input.shift ? 3.0f : 1.0f) * deltaSeconds);
+    }
 
     ViewInfo MakeView() const
     {
         ViewInfo view;
-        view.target = target;
-        view.position = target + Vec3(std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)) * distance;
+        view.fovY = fovY;
+        view.position = position;
+        view.target = position + Forward();
         return view;
     }
 };
@@ -352,6 +446,61 @@ bool HasArg(int argc, char** argv, const char* name)
 
 } // namespace
 
+// The scenes the Esc menu offers. `historyFrames` is how long lighting averages for:
+// things move all the time in the playground, so it uses fewer frames.
+enum class SetType { Gallery, Playground, Circus, EmptyStage };
+enum class Framing { Wide, Square, Portrait };
+
+struct DemoScene {
+    const char* name;
+    const char* title;
+    SetType set;
+    Vec3 lookAt;
+    float yaw, elevation, distance; // radians, radians, metres
+    float fovDegrees;
+    Framing framing = Framing::Wide;
+    const char* circusFlag = nullptr; // legacy --scene circus launch options
+};
+
+const Vec3 kStageTarget = Vec3(0, .62f, 14) + Vec3(0, std::sin(Radians(9.35f)), -std::cos(Radians(9.35f))) * 12;
+const DemoScene kScenes[] = {
+    {"gallery", "Lighting gallery", SetType::Gallery, {-.8f, 1.9f, -1}, Radians(38), Radians(9), 9.2f, 55},
+    {"playground", "Physics playground", SetType::Playground, {0, 2.2f, .5f}, Radians(32), Radians(17), 18, 55},
+    {"circus", "Circus · Full cast", SetType::Circus, kStageTarget, 0, Radians(-9.35f), 12, 39},
+    {"circus-empty", "Circus · Empty stage", SetType::EmptyStage, kStageTarget, 0, Radians(-9.35f), 12, 39, Framing::Wide, "--no-cast"},
+    {"pomni", "Circus · Pomni", SetType::Circus, {1.46f, 1.056f, 7.25f}, -.48f, 0, 5.71f, 24, Framing::Portrait, "--pomni"},
+    {"ragatha", "Circus · Ragatha", SetType::Circus, {-4.12f, .79f, 1.54f}, .34f, 0, 4.17f, 24, Framing::Portrait, "--ragatha"},
+    {"jax", "Circus · Jax", SetType::Circus, {-6.72f, 1.59f, 1.67f}, .53f, 0, 3.36f, 14, Framing::Square, "--jax"},
+    {"zooble", "Circus · Zooble", SetType::Circus, {-5.78f, 1.47f, 1.73f}, .51f, 0, 4.12f, 18, Framing::Wide, "--zooble"},
+};
+constexpr int kSceneCount = static_cast<int>(sizeof(kScenes) / sizeof(kScenes[0]));
+
+// One "frame:key" entry of --keys.
+struct ScriptedKey {
+    long frame;
+    int key;
+    bool down, up;
+};
+
+std::vector<ScriptedKey> ParseKeys(const char* text)
+{
+    std::vector<ScriptedKey> keys;
+    while (text && *text) {
+        char* end = nullptr;
+        long frame = std::strtol(text, &end, 10);
+        if (end == text || *end != ':') break;
+        const char* name = end + 1;
+        const char* stop = std::strchr(name, ',');
+        std::string word = stop ? std::string(name, stop) : std::string(name);
+        const bool hold = word.size() > 1 && word[0] == '+', release = word.size() > 1 && word[0] == '-';
+        if (hold || release) word.erase(0, 1);
+        int key = word == "esc" ? 27 : (word == "enter" ? 13 : (word == "up" ? 1 : (word == "down" ? 2 : (word.size() == 1 ? word[0] : 0))));
+        if (key != 0) keys.push_back({frame, key, !release, !hold});
+        text = stop ? stop + 1 : nullptr;
+    }
+    return keys;
+}
+
 int main(int argc, char** argv)
 {
     CVarRegistry::Get().ApplyCommandLine(argc, argv);
@@ -360,9 +509,24 @@ int main(int argc, char** argv)
     const char* framesArg = ArgValue(argc, argv, "--frames");
     const char* screenshot = ArgValue(argc, argv, "--screenshot");
     const char* sceneArg = ArgValue(argc, argv, "--scene");
-    const bool playground = sceneArg && std::strcmp(sceneArg, "playground") == 0;
+    const bool spin = HasArg(argc, argv, "--spin");
+    int sceneIndex = 0;
+    for (int i = 0; i < kSceneCount; ++i) {
+        const DemoScene& scene = kScenes[i];
+        if (sceneArg && std::strcmp(sceneArg, scene.name) == 0) sceneIndex = i;
+        if (sceneArg && std::strcmp(sceneArg, "circus") == 0 && scene.circusFlag && HasArg(argc, argv, scene.circusFlag)) {
+            sceneIndex = i;
+            break;
+        }
+    }
+    const bool tall = kScenes[sceneIndex].framing == Framing::Portrait;
+    const bool square = kScenes[sceneIndex].framing == Framing::Square;
+    const std::vector<ScriptedKey> scriptedKeys = ParseKeys(ArgValue(argc, argv, "--keys"));
     const long maxFrames = framesArg ? std::strtol(framesArg, nullptr, 10) : (offscreen ? 240 : -1);
-    const uint32_t offscreenWidth = 1600, offscreenHeight = 900;
+    const char* widthArg = ArgValue(argc, argv, "--width");
+    const char* heightArg = ArgValue(argc, argv, "--height");
+    const uint32_t offscreenWidth = widthArg ? static_cast<uint32_t>(std::strtol(widthArg, nullptr, 10)) : (tall ? 1080 : 1600);
+    const uint32_t offscreenHeight = heightArg ? static_cast<uint32_t>(std::strtol(heightArg, nullptr, 10)) : (tall ? offscreenWidth * 4 / 3 : square ? offscreenWidth : 900);
 
     ScopedAutoreleasePool startupPool;
 
@@ -379,7 +543,7 @@ int main(int argc, char** argv)
     if (offscreen) {
         offscreenTarget = device->CreateTexture({offscreenWidth, offscreenHeight, rhi::Format::RGBA8Unorm, rhi::Usage_RenderTarget | rhi::Usage_Sampled}, "Offscreen");
     } else {
-        window = Window::Create("Ember", 1280, 720);
+        window = Window::Create("Ember", tall ? 540 : square ? 720 : 1280, 720);
         swapchain = device->CreateSwapchain(window->NativeLayer());
     }
 
@@ -387,19 +551,37 @@ int main(int argc, char** argv)
     assets.box = MakeBoxMesh(*device);
     assets.sphere = MakeSphereMesh(*device, 40);
 
-    World world;
-    OrbitCamera camera;
-    if (playground) {
-        BuildScene(world, assets);
-    } else {
-        BuildGallery(world, assets);
-        camera.target = Vec3(-0.8f, 1.9f, -1.0f);
-        camera.yaw = Radians(38.0f);
-        camera.pitch = Radians(9.0f);
-        camera.distance = 9.2f;
-    }
-    // Things move all the time in the playground, so its lighting averages over fewer frames.
-    if (playground && !UserSet(argc, argv, "r.Traced.HistoryFrames")) CVarRegistry::Get().Exec("r.Traced.HistoryFrames 10");
+    std::unique_ptr<World> world;
+    FlyCamera camera;
+    const bool historyChosen = UserSet(argc, argv, "r.Traced.HistoryFrames");
+    auto loadScene = [&](int index) {
+        const DemoScene& scene = kScenes[index];
+        sceneIndex = index;
+        world = std::make_unique<World>();
+        const bool isCircus = scene.set == SetType::Circus || scene.set == SetType::EmptyStage;
+        if (!UserSet(argc, argv, "r.TracedLighting"))
+            CVarRegistry::Get().Exec(isCircus ? "r.TracedLighting 0" : "r.TracedLighting 1");
+        switch (scene.set) {
+        case SetType::Gallery: BuildGallery(*world, assets); break;
+        case SetType::Playground: BuildScene(*world, assets); break;
+        case SetType::EmptyStage:
+        case SetType::Circus: BuildCircus(*world, *device, scene.set == SetType::Circus); break;
+        }
+        camera = FlyCamera::LookingAt(scene.lookAt, scene.yaw, scene.elevation, scene.distance);
+        camera.fovY = Radians(scene.fovDegrees);
+        renderer.ResetHistory();
+        if (!historyChosen)
+            CVarRegistry::Get().Exec(scene.set == SetType::Playground ? "r.Traced.HistoryFrames 10" : "r.Traced.HistoryFrames 32");
+        EMBER_LOG(Demo, "scene: %s", scene.title);
+    };
+    auto openSceneMenu = [&]() {
+        std::vector<std::string> items;
+        for (const DemoScene& scene : kScenes) items.push_back(scene.title);
+        items.push_back("Quit");
+        window->OpenMenu("Scenes", items, sceneIndex);
+    };
+    loadScene(sceneIndex);
+    if (window && HasArg(argc, argv, "--menu")) openSceneMenu();
     bool renderScaleChosen = offscreen || UserSet(argc, argv, "r.ScreenPercentage");
     const double runStart = NowSeconds();
     Random throwRng;
@@ -419,27 +601,40 @@ int main(int argc, char** argv)
             deltaSeconds = static_cast<float>(Clamp(static_cast<float>(now - lastTime), 0.0f, 0.1f));
             lastTime = now;
 
-            const InputState& input = window->Input();
-            if (input.mouseDown) {
-                camera.yaw -= input.mouseDeltaX * 0.006f;
-                camera.pitch = Clamp(camera.pitch + input.mouseDeltaY * 0.006f, Radians(3.0f), Radians(85.0f));
+            for (const ScriptedKey& key : scriptedKeys) {
+                if (key.frame != frame) continue;
+                if (key.down) window->InjectKey(key.key, true);
+                if (key.up) window->InjectKey(key.key, false);
             }
-            camera.distance = Clamp(camera.distance - input.scroll * 0.08f, 2.0f, 70.0f);
+
+            // Esc opens the menu (and closes it again, which the window handles itself).
+            const int choice = window->TakeMenuChoice();
+            if (choice >= 0 && choice < kSceneCount) {
+                loadScene(choice);
+            } else if (choice == kSceneCount) {
+                window->RequestClose();
+            }
+            if (window->Input().keysPressed[27] && !window->MenuOpen()) openSceneMenu();
+
+            const InputState& input = window->Input();
+            camera.Update(input, deltaSeconds);
 
             ViewInfo view = camera.MakeView();
             Vec3 forward = Normalize(view.target - view.position);
             if (input.keysPressed[' ']) {
-                SpawnBall(world, assets, view.position + forward * 2.0f, 0.5f, Vec3(0.92f, 0.92f, 0.95f), forward * 24.0f, 1.0f, 0.2f, 2500.0f);
+                SpawnBall(*world, assets, view.position + forward * 2.0f, 0.5f, Vec3(0.92f, 0.92f, 0.95f), forward * 24.0f, 1.0f, 0.2f, 2500.0f);
             }
             if (input.keysPressed['b']) {
                 Vec3 size(throwRng.Range(0.6f, 1.2f), throwRng.Range(0.6f, 1.2f), throwRng.Range(0.6f, 1.2f));
-                SpawnBox(world, assets, Vec3(throwRng.Range(-3, 3), 12.0f, throwRng.Range(-1, 4)), size, Palette(static_cast<int>(frame)));
+                SpawnBox(*world, assets, Vec3(throwRng.Range(-3, 3), 12.0f, throwRng.Range(-1, 4)), size, Palette(static_cast<int>(frame)));
             }
         }
 
+        if (spin) camera.yaw += 0.012f;
+
         double cpuStart = NowSeconds();
-        world.Tick(deltaSeconds);
-        const RenderScene& scene = world.SyncRenderScene();
+        world->Tick(deltaSeconds);
+        const RenderScene& scene = world->SyncRenderScene();
         cpuSeconds += NowSeconds() - cpuStart;
 
         rhi::TextureRef target = offscreenTarget;
@@ -448,7 +643,7 @@ int main(int argc, char** argv)
             window->DrawableSize(width, height);
             swapchain->Resize(width, height);
             if (!renderScaleChosen) {
-                // High-density displays have four times the pixels; trace at half size there.
+                // High-density displays have four times the pixels; trace lighting at reduced size there.
                 renderScaleChosen = true;
                 if (width > 2000) CVarRegistry::Get().Exec("r.ScreenPercentage 50");
             }
@@ -458,7 +653,17 @@ int main(int argc, char** argv)
 
         cpuStart = NowSeconds(); // waiting for the display above is not engine work
         rhi::CommandList& cmd = device->BeginFrame();
-        renderer.Render(cmd, scene, camera.MakeView(), target);
+        ViewInfo view = camera.MakeView();
+        // Keep the stage in frame when switching out of a portrait window.
+        if (window) {
+            uint32_t width, height;
+            window->DrawableSize(width, height);
+            const Framing framing = kScenes[sceneIndex].framing;
+            const float aspect = framing == Framing::Wide ? 16.f / 9.f : framing == Framing::Square ? 1.f : .75f;
+            if (width && height && width < aspect * height)
+                view.fovY = 2 * std::atan(std::tan(view.fovY * .5f) * aspect * height / width);
+        }
+        renderer.Render(cmd, scene, view, target);
         cpuSeconds += NowSeconds() - cpuStart;
         device->EndFrame(swapchain ? target.get() : nullptr);
 
@@ -466,7 +671,7 @@ int main(int argc, char** argv)
         ++statFrames;
         double now = NowSeconds();
         if (window && now - statTime >= 2.0) {
-            const physics::PhysicsWorld::Stats& stats = world.Physics().GetStats();
+            const physics::PhysicsWorld::Stats& stats = world->Physics().GetStats();
             EMBER_LOG(Demo, "%.0f fps, %.2f ms cpu/frame, %u bodies (%u awake), %u contact points", static_cast<double>(statFrames) / (now - statTime),
                       cpuSeconds / static_cast<double>(statFrames) * 1000.0, stats.bodies, stats.awakeBodies, stats.contactPoints);
             statTime = now;
@@ -475,11 +680,12 @@ int main(int argc, char** argv)
         }
     }
 
-    const physics::PhysicsWorld::Stats& physicsStats = world.Physics().GetStats();
+    const physics::PhysicsWorld::Stats& physicsStats = world->Physics().GetStats();
     const RenderGraph::Stats& graphStats = renderer.LastStats();
     std::string passes;
     for (const std::string& pass : renderer.LastPasses()) passes += (passes.empty() ? "" : " -> ") + pass;
-    EMBER_LOG(Demo, "frames: %ld, actors: %zu", frame, world.NumActors());
+    EMBER_LOG(Demo, "frames: %ld, actors: %zu", frame, world->NumActors());
+    EMBER_LOG(Demo, "camera: %.2f %.2f %.2f", camera.position.x, camera.position.y, camera.position.z);
     EMBER_LOG(Demo, "physics: %u bodies, %u awake, %u manifolds, %u contact points", physicsStats.bodies, physicsStats.awakeBodies, physicsStats.manifolds,
               physicsStats.contactPoints);
     EMBER_LOG(Demo, "frame graph: %u passes (%u culled), %u graph textures on %u GPU textures", graphStats.passes, graphStats.culledPasses,

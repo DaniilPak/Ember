@@ -20,8 +20,11 @@ struct ViewUniforms {
     float4 groundColor;
     float4 viewportSize;  // xy: size in pixels, zw: 1 / size
     float4 params;        // x: point light count, y: shadow texel size, z: exposure, w: visualize mode
-    float4 traceParams;   // x: traced primitive count, y: frame index, z: history length, w: bounces
+    float4 traceParams;   // x: traced primitive count, y: frame index + 65536 * rays for a fresh pixel, z: history length,
+                          // w: how much surface cache texels share bounced light with neighbours
     float4 postParams;    // x: bloom intensity, y: 1 when last frame's history is usable, z: samples per pixel, w: radiance clamp
+    float4 cacheParams;   // x: surface cache tile size in texels, yz: 1 / atlas size, w: node count of the ray tree
+    float4 cacheParams2;  // x: update period, y: samples per update, z: updates averaged, w: 1 when the cache holds data
 };
 
 struct ObjectUniforms {

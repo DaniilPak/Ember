@@ -41,7 +41,7 @@ fragment float4 SmoothEdgesFS(FullscreenOut in [[stage_in]],
 {
     constexpr sampler linearSampler(filter::linear, address::clamp_to_edge);
     const float3 kLuma = float3(0.299, 0.587, 0.114);
-    float2 texel = view.viewportSize.zw;
+    float2 texel = 1.0 / float2(source.get_width(), source.get_height());
 
     float3 middle = source.sample(linearSampler, in.uv).rgb;
     float lumaNW = dot(source.sample(linearSampler, in.uv + float2(-0.5, -0.5) * texel).rgb, kLuma);

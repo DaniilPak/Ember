@@ -17,7 +17,16 @@ Needs Xcode command line tools, `ninja` and the .NET SDK.
     ./ember run Demo -- --offscreen --frames 120 --screenshot Saved/frame.png
     ./ember build -c Debug
 
-Demo controls: drag to orbit, scroll to zoom, Space throws a ball, B drops a box, Esc quits.
+Demo controls (fly camera, like an editor viewport):
+
+    drag with either mouse button   look around
+    W A S D                         fly forward, left, back, right
+    Q / E                           fly down / up
+    Shift                           three times faster
+    scroll                          move forward or back
+    right button + scroll           change fly speed
+    Space / B                       throw a ball / drop a box
+    Esc                             scene menu: arrows and Return, a digit, or a click
 
 ## Lighting
 
@@ -25,17 +34,20 @@ Demo controls: drag to orbit, scroll to zoom, Space throws a ball, B drops a box
 
 The gallery is a closed room lit by sunlight through a roof opening, two glowing tubes and
 a moving lamp. Shadows, bounced light and reflections are traced each frame against the
-scene's boxes and spheres and averaged over time. `docs/lighting-off.jpg` is the same frame
+scene's boxes and spheres and averaged over time. Bounced light is kept in a surface cache
+(lighting stored on the shapes themselves), so each pixel needs only a couple of rays. `docs/lighting-off.jpg` is the same frame
 with tracing off.
 
 Console variables are set with `-set name=value`:
 
     r.TracedLighting=0            shadow map and flat ambient instead of tracing
-    r.Traced.Bounces=3            surfaces a bounced-light ray may visit
     r.Traced.HistoryFrames=32     frames averaged; more is smoother, slower to react
     r.Traced.SamplesPerPixel=1    rays of each kind per pixel per frame
-    r.Traced.DenoisePasses=3      clean-up passes
-    r.ScreenPercentage=100        render size (the window uses 50 on high-density displays)
+    r.Traced.DenoisePasses=4      clean-up passes
+    r.SurfaceCache.TileSize=32    cache texels along one side of a shape
+    r.SurfaceCache.Spread=0.5     how much cache texels share bounced light (smoother, blurrier)
+    r.ScreenPercentage=100        size lighting is traced at; edges stay full size
+                                  (the window uses 50 on high-density displays)
     r.Sun.AngularRadius=1.2       larger gives softer sun shadows
     r.Bloom.Intensity=0.06        glow around bright things
     r.Visualize=1                 world normals (lighting passes get culled)
@@ -56,3 +68,20 @@ Console variables are set with `-set name=value`:
 
 A module is a folder with a `Name.module.json` that lists its dependencies and frameworks.
 The build tool picks up every `.cpp` and `.mm` file under it.
+
+## Circus
+
+Open `Scenes.command` to start with the scene menu visible. Press Esc to reopen it.
+Click a row, use the arrow keys and Return, or press a number while the menu is open.
+
+| Key | View | Command line |
+| --- | --- | --- |
+| 3 | Full cast | `--scene circus` |
+| 4 | Empty stage | `--scene circus-empty` |
+| 5 | Pomni | `--scene pomni` |
+| 6 | Ragatha | `--scene ragatha` |
+| 7 | Jax | `--scene jax` |
+| 8 | Zooble | `--scene zooble` |
+
+The original gallery and playground use 1 and 2. Press 9 to quit.
+The individual character launchers and `--scene circus --no-cast` still work.

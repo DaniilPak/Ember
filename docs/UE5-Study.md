@@ -149,20 +149,39 @@ What UE does:
 - Glowing materials light the scene through the same rays; no light object needed.
 
 What Ember keeps:
-- A simplified scene for rays: here simply the boxes and spheres themselves, tested exactly.
-- One ray per pixel per frame for bounced light and one for reflections, averaged over
-  time by reprojecting last frame (`TracedLighting.metal`).
-- A spatial clean-up pass that only mixes pixels on the same surface (`Denoise.metal`).
+- A simplified scene for rays: here simply the boxes and spheres themselves, tested
+  exactly, under a tree of bounding boxes rebuilt each frame so a ray tests only a few of
+  them (`TraceCommon.metal`, `BuildTraceTree`).
+- A surface cache (`SurfaceCache.metal`): every shape owns six tiles of a texture atlas, one
+  per side, holding the light arriving there. Each frame every texel aims at the lights
+  and sends one ray off at random; where that ray lands it reads the cache again, so
+  any number of bounces builds up over a few frames for the price of one ray. Texels share
+  bounced light with their neighbours, which stands in for Lumen's radiosity probes.
+- Final gather per pixel (`TracedLighting.metal`): one ray for bounced light, answered by
+  the cache where it lands, and one for reflections. Dull surfaces skip the reflection ray
+  and reuse the bounced-light ray, as Lumen does above a roughness limit.
+- Reflections of things on screen read last frame's finished image, which is sharper than
+  the cache. Off screen they take the cache plus a fresh sun shadow ray.
+- Averaging over time by reprojecting last frame, and a spatial clean-up pass that only
+  mixes pixels on the same surface (`Denoise.metal`).
 - Glowing shapes that light the scene. Rays aim at them on purpose, which is far less
   noisy than waiting to hit them by chance.
 - Soft shadows from the size of the light: a shadow ray goes to a random point on the sun
   disc or the bulb.
+- Lighting traced at a lower resolution than the geometry (`r.ScreenPercentage`), brought
+  back up by matching each pixel to low-resolution results on its own surface
+  (`Upsample.metal`).
+- Reflections and highlights averaged over a few frames only, the matte part over many.
+  Without the split a moving lamp smears across every mirror, or mirrors sparkle.
 
 What Ember leaves out:
-- No surface cache: a ray that hits a wall lights that point again, up to
-  `r.Traced.Bounces` surfaces deep.
-- No probes: every pixel traces its own rays, so cost grows with resolution
-  (`r.ScreenPercentage` is the lever).
+- No screen probes: every lighting pixel traces its own rays, so cost grows with
+  resolution.
+- The cache has one fixed resolution per shape (`r.SurfaceCache.TileSize`), so a large
+  wall gets coarse texels; Lumen sizes cards by distance.
+- A cache row belongs to a shape's position in the list: removing a shape shifts the rows
+  after it, which then take a moment to settle again.
 - No distance fields or triangle tracing: only boxes and spheres are visible to rays.
 - No motion vectors: lighting on moving objects and their shadows trails behind by up to
   `r.Traced.HistoryFrames` frames.
+
