@@ -1,0 +1,1 @@
+{ "Name": "RHI", "Type": "Library", "Dependencies": ["Core"], "Frameworks": ["Metal", "QuartzCore", "Foundation"] }

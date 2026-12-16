@@ -1,0 +1,1 @@
+{ "Name": "RenderGraph", "Type": "Library", "Dependencies": ["Core", "RHI"] }

@@ -1,0 +1,1 @@
+{ "Name": "App", "Type": "Library", "Dependencies": ["Core"], "Frameworks": ["Cocoa", "QuartzCore"] }

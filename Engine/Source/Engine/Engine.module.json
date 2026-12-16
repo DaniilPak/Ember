@@ -1,0 +1,1 @@
+{ "Name": "Engine", "Type": "Library", "Dependencies": ["Core", "Physics", "Renderer"] }

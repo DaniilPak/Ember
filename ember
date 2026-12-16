@@ -1,0 +1,15 @@
+#!/bin/bash
+# Entry point for the Ember build tool. Rebuilds the C# tool when its sources change.
+set -e
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+TOOL="$ROOT/Programs/EmberBuildTool"
+DLL="$TOOL/bin/Release/net11.0/EmberBuildTool.dll"
+
+if [ ! -f "$DLL" ] || [ -n "$(find "$TOOL" -maxdepth 1 \( -name '*.cs' -o -name '*.csproj' \) -newer "$DLL")" ]; then
+    if ! dotnet build "$TOOL" -c Release --nologo -v q > "$TOOL/build.log" 2>&1; then
+        cat "$TOOL/build.log"
+        exit 1
+    fi
+fi
+
+exec dotnet "$DLL" --root "$ROOT" "$@"
